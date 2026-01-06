@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="theme-color" content="#111111" />
+  <link rel="manifest" href="manifest.json" />
+  <title>UK Lotto + EuroMillions Wheel (4+ Optimiser)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; margin: 18px; line-height: 1.35; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: stretch; }
+    .card { border: 1px solid #ddd; border-radius: 14px; padding: 12px; min-width: 300px; flex: 1; }
+    label { display: block; margin-top: 10px; font-weight: 700; }
+    input, select, button, textarea { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 12px; }
+    button { cursor: pointer; font-weight: 800; }
+    small { color: #666; }
+    .pill { display:inline-block; padding: 3px 9px; border: 1px solid #ddd; border-radius: 999px; margin: 2px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .warn { color:#b00; }
+    .ok { color:#0a6; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { text-align: left; padding: 6px; border-bottom: 1px solid #eee; }
+    .split { display:flex; gap:10px; flex-wrap: wrap; }
+    .split > * { flex: 1; min-width: 260px; }
+  </style>
+</head>
+<body>
+  <h1>UK Lotto + EuroMillions — Reduced Wheel (optimise 4+ matches)</h1>
+  <p><small>For entertainment. Wheels increase coverage; they don’t beat randomness.</small></p>
+
+  <div class="row">
+    <div class="card">
+      <h2 style="margin:0 0 6px;font-size:16px;">1) Game + data</h2>
+
+      <label>Game</label>
+      <select id="game">
+        <option value="lotto">UK Lotto (6/59)</option>
+        <option value="euromillions">EuroMillions (5/50 + 2/12)</option>
+        <option value="lotto-hotpicks">Lotto HotPicks (pick 1–5 from 1–59)</option>
+        <option value="euromillions-hotpicks">EuroMillions HotPicks (pick 1–5 from 1–50)</option>
+      </select>
+
+      <label>Upload draw CSV</label>
+      <input id="file" type="file" accept=".csv,text/csv" />
+      <small>
+        Map your CSV columns below. Example:
+        Lotto: date,n1..n6
+        Euro: date,n1..n5,s1,s2
+      </small>
+
+      <label>Main number columns</label>
+      <input id="mainCols" value="n1,n2,n3,n4,n5,n6" />
+
+      <label>Lucky Star columns (EuroMillions only)</label>
+      <input id="starCols" value="s1,s2" />
+
+      <label>Recent weighting (0 = none, 1 = strong)</label>
+      <input id="recency" type="range" min="0" max="1" step="0.05" value="0" />
+      <div><small>Value: <span id="recencyVal">0</span></small></div>
+
+      <button id="analyze">Analyze draws</button>
+      <div id="status" style="margin-top:10px;"></div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 6px;font-size:16px;">2) Hot numbers</h2>
+      <div class="split">
+        <div>
+          <b>Main</b>
+          <div id="hotMainPills"></div>
+          <div id="mainTable"></div>
+        </div>
+        <div>
+          <b>Lucky Stars</b> <small>(EuroMillions only)</small>
+          <div id="hotStarPills"></div>
+          <div id="starTable"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 6px;font-size:16px;">3) 4+ Optimised line builder</h2>
+
+      <label>Strategy</label>
+      <select id="strategy">
+        <option value="reduced4" selected>Reduced wheel (greedy maximise 4-subset coverage)</option>
+        <option value="full">Full wheel (all combinations)</option>
+        <option value="random">Random from hot pool</option>
+      </select>
+
+      <label>Numbers per line (k)</label>
+      <input id="k" type="number" value="6" />
+      <small>HotPicks allows k = 1–5. Lotto fixed at 6. Euro main fixed at 5.</small>
+
+      <label>Pool size (m) from top hot numbers</label>
+      <input id="m" type="number" value="12" />
+
+      <label>Lines to generate (budget)</label>
+      <input id="lines" type="number" value="24" />
+      <small>For “Reduced wheel”, this is how many tickets you want.</small>
+
+      <label>Candidate limit (speed control)</label>
+      <input id="candLimit" type="number" value="20000" />
+      <small>If C(m,k) is huge, we sample this many candidates before greedy selection.</small>
+
+      <label>Shuffle output</label>
+      <select id="shuffle">
+        <option value="yes" selected>Yes</option>
+        <option value="no">No</option>
+      </select>
+
+      <button id="generate">Generate lines</button>
+
+      <label>Output</label>
+      <textarea id="out" rows="14" class="mono" readonly></textarea>
+      <small id="count"></small>
+
+      <div style="margin-top:10px;">
+        <small>
+          How “Reduced 4+” works: it tries to cover as many distinct 4-number sets from your pool as possible with your limited tickets.
+          If the winning numbers sit within your pool, better 4-set coverage tends to help 4+ hits.
+        </small>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* ---------------- PWA service worker register ---------------- */
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(()=>{}));
+}
+
+/* ---------------- Rules ---------------- */
+const RULES = {
+  "lotto":                 { mainK: 6, mainMin: 1, mainMax: 59, stars: false },
+  "euromillions":          { mainK: 5, mainMin: 1, mainMax: 50, stars: true,  starK: 2, starMin: 1, starMax: 12 },
+  "lotto-hotpicks":        { mainK: 5, mainMin: 1, mainMax: 59, stars: false, hotpicks: true },
+  "euromillions-hotpicks": { mainK: 5, mainMin: 1, mainMax: 50, stars: false, hotpicks: true }
+};
+
+/* ---------------- CSV parsing ---------------- */
+function parseCSV(text) {
+  const rows = [];
+  let i = 0, field = '', row = [], inQuotes = false;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"') {
+      if (inQuotes && text[i+1] === '"') { field += '"'; i += 2; continue; }
+      inQuotes = !inQuotes; i++; continue;
+    }
+    if (!inQuotes && (c === ',' || c === '\n' || c === '\r')) {
+      if (c === '\r' && text[i+1] === '\n') i++;
+      row.push(field.trim()); field = '';
+      if (c === '\n' || c === '\r') { rows.push(row); row = []; }
+      i++; continue;
+    }
+    field += c; i++;
+  }
+  if (field.length || row.length) { row.push(field.trim()); rows.push(row); }
+  return rows.filter(r => r.some(x => x !== ''));
+}
+function rowsToObjects(rows) {
+  const header = rows[0].map(h => h.trim());
+  return rows.slice(1).map(r => {
+    const o = {};
+    header.forEach((h, idx) => o[h] = (r[idx] ?? '').trim());
+    return o;
+  });
+}
+
+/* ---------------- Analysis ---------------- */
+function initFreq(minNum, maxNum) {
+  const freq = new Map();
+  for (let n=minNum; n<=maxNum; n++) freq.set(n, 0);
+  return freq;
+}
+function analyze(drawObjs, cols, minNum, maxNum, recencyStrength) {
+  const freq = initFreq(minNum, maxNum);
+  const N = drawObjs.length;
+  drawObjs.forEach((d, idx) => {
+    // assumes file is oldest->newest; if yours is reversed, it still works but recency meaning flips
+    const t = N <= 1 ? 1 : idx / (N - 1);
+    const w = 1 + recencyStrength * t; // 1..2
+    cols.forEach(col => {
+      const v = parseInt(d[col], 10);
+      if (Number.isInteger(v) && v >= minNum && v <= maxNum) {
+        freq.set(v, freq.get(v) + w);
+      }
+    });
+  });
+  const sorted = Array.from(freq.entries()).sort((a,b) => b[1]-a[1] || a[0]-b[0]);
+  return { freq, sorted };
+}
+
+/* ---------------- Combinatorics helpers ---------------- */
+function shuffleInPlace(a) {
+  for (let i=a.length-1; i>0; i--) {
+    const j = Math.floor(Math.random() * (i+1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+function sampleUnique(arr, k) {
+  const copy = arr.slice();
+  shuffleInPlace(copy);
+  return copy.slice(0, k);
+}
+function choose(n,k) {
+  if (k<0 || k>n) return 0;
+  k = Math.min(k, n-k);
+  let num=1, den=1;
+  for (let i=1; i<=k; i++) { num *= (n - (k - i)); den *= i; }
+  return Math.round(num/den);
+}
+function combinationsAll(arr, k) {
+  const res = [];
+  const comb = [];
+  function backtrack(start) {
+    if (comb.length === k) { res.push(comb.slice()); return; }
+    for (let i=start; i<arr.length; i++) {
+      comb.push(arr[i]); backtrack(i+1); comb.pop();
+    }
+  }
+  backtrack(0);
+  return res;
+}
+
+/* ---------------- Reduced wheel: greedy cover of 4-subsets ---------------- */
+function reducedWheelGreedy(pool, k, lineBudget, candidateLimit) {
+  const m = pool.length;
+  if (k < 4) {
+    return { lines: [], note: "k < 4: 4+ matches not possible." };
+  }
+  if (m > 20) {
+    return { lines: [], note: "Pool too large for on-device greedy. Use m <= 20." };
+  }
+
+  const idxOf = new Map(pool.map((n,i)=>[n,i]));
+
+  const totalComb = choose(m, k);
+  let candidates = [];
+  if (totalComb <= candidateLimit) {
+    candidates = combinationsAll(pool, k);
+  } else {
+    const seen = new Set();
+    const tries = Math.min(candidateLimit * 5, 200000);
+    while (candidates.length < candidateLimit && seen.size < tries) {
+      const line = sampleUnique(pool, k).sort((a,b)=>a-b);
+      const key = line.join(",");
+      if (!seen.has(key)) { seen.add(key); candidates.push(line); }
+    }
+  }
+
+  function bitmaskOf(nums) {
+    let mask = 0;
+    for (const n of nums) mask |= (1 << idxOf.get(n));
+    return mask;
+  }
+  function fourSubmasks(line) {
+    const masks = [];
+    for (let a=0; a<line.length-3; a++) {
+      for (let b=a+1; b<line.length-2; b++) {
+        for (let c=b+1; c<line.length-1; c++) {
+          for (let d=c+1; d<line.length; d++) {
+            masks.push(bitmaskOf([line[a], line[b], line[c], line[d]]));
+          }
+        }
+      }
+    }
+    return masks;
+  }
+
+  const candMasks = candidates.map(line => ({ line, fours: fourSubmasks(line) }));
+
+  const uncovered = new Set();
+  for (let i=0; i<m-3; i++) {
+    for (let j=i+1; j<m-2; j++) {
+      for (let k2=j+1; k2<m-1; k2++) {
+        for (let l=k2+1; l<m; l++) {
+          let mask = (1<<i) | (1<<j) | (1<<k2) | (1<<l);
+          uncovered.add(mask);
+        }
+      }
+    }
+  }
+  const universeSize = uncovered.size;
+
+  const chosen = [];
+  for (let step=0; step<lineBudget; step++) {
+    let bestIdx = -1;
+    let bestGain = -1;
+
+    for (let ci=0; ci<candMasks.length; ci++) {
+      const { fours } = candMasks[ci];
+      let gain = 0;
+      for (const fm of fours) if (uncovered.has(fm)) gain++;
+      if (gain > bestGain) { bestGain = gain; bestIdx = ci; }
+    }
+
+    if (bestIdx === -1 || bestGain <= 0) break;
+
+    const picked = candMasks[bestIdx];
+    chosen.push(picked.line);
+
+    for (const fm of picked.fours) uncovered.delete(fm);
+
+    candMasks.splice(bestIdx, 1);
+  }
+
+  const covered = universeSize - uncovered.size;
+  const coveragePct = universeSize ? (covered / universeSize) * 100 : 0;
+
+  return { lines: chosen, stats: { universeSize, covered, coveragePct } };
+}
+
+/* ---------------- UI ---------------- */
+const els = {
+  game: document.getElementById('game'),
+  file: document.getElementById('file'),
+  mainCols: document.getElementById('mainCols'),
+  starCols: document.getElementById('starCols'),
+  recency: document.getElementById('recency'),
+  recencyVal: document.getElementById('recencyVal'),
+  analyzeBtn: document.getElementById('analyze'),
+  status: document.getElementById('status'),
+  hotMainPills: document.getElementById('hotMainPills'),
+  mainTable: document.getElementById('mainTable'),
+  hotStarPills: document.getElementById('hotStarPills'),
+  starTable: document.getElementById('starTable'),
+  strategy: document.getElementById('strategy'),
+  k: document.getElementById('k'),
+  m: document.getElementById('m'),
+  lines: document.getElementById('lines'),
+  candLimit: document.getElementById('candLimit'),
+  shuffle: document.getElementById('shuffle'),
+  generateBtn: document.getElementById('generate'),
+  out: document.getElementById('out'),
+  count: document.getElementById('count'),
+};
+
+let drawData = null;
+let analysisMain = null;
+let analysisStars = null;
+
+function setDefaultsForGame() {
+  const rule = RULES[els.game.value];
+  els.k.value = rule.hotpicks ? 5 : rule.mainK;
+  els.starCols.disabled = (els.game.value !== "euromillions");
+  els.starCols.style.opacity = (els.game.value === "euromillions") ? "1" : "0.5";
+}
+setDefaultsForGame();
+
+els.recency.addEventListener('input', () => els.recencyVal.textContent = els.recency.value);
+els.game.addEventListener('change', () => {
+  setDefaultsForGame();
+  analysisMain = null; analysisStars = null;
+  els.hotMainPills.innerHTML = ''; els.mainTable.innerHTML = '';
+  els.hotStarPills.innerHTML = ''; els.starTable.innerHTML = '';
+  els.out.value = ''; els.count.textContent = '';
+  els.status.innerHTML = `<small class="ok">Game changed. Upload/analyze data again if needed.</small>`;
+});
+
+els.file.addEventListener('change', async () => {
+  const f = els.file.files?.[0];
+  if (!f) return;
+  const text = await f.text();
+  const rows = parseCSV(text);
+  drawData = rowsToObjects(rows);
+  els.status.innerHTML = `<small class="ok">Loaded ${drawData.length} rows. Click “Analyze draws”.</small>`;
+});
+
+function renderTopPills(container, sorted, topN=20) {
+  container.innerHTML = '';
+  sorted.slice(0, topN).forEach(([n], idx) => {
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    pill.textContent = `${idx+1}. ${n}`;
+    container.appendChild(pill);
+  });
+}
+function renderTable(container, sorted, topN=25) {
+  const top = sorted.slice(0, topN);
+  container.innerHTML = `
+    <table>
+      <thead><tr><th>#</th><th>Number</th><th>Score</th></tr></thead>
+      <tbody>
+        ${top.map(([n,s], i) => `<tr><td>${i+1}</td><td>${n}</td><td>${s.toFixed(2)}</td></tr>`).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+els.analyzeBtn.addEventListener('click', () => {
+  if (!drawData || !drawData.length) {
+    els.status.innerHTML = `<small class="warn">Upload a CSV first.</small>`;
+    return;
+  }
+  const rule = RULES[els.game.value];
+  const rec = parseFloat(els.recency.value);
+
+  const mainCols = els.mainCols.value.split(',').map(s=>s.trim()).filter(Boolean);
+  analysisMain = analyze(drawData, mainCols, rule.mainMin, rule.mainMax, rec);
+  renderTopPills(els.hotMainPills, analysisMain.sorted, 20);
+  renderTable(els.mainTable, analysisMain.sorted, 25);
+
+  analysisStars = null;
+  els.hotStarPills.innerHTML = '';
+  els.starTable.innerHTML = '';
+
+  if (els.game.value === "euromillions") {
+    const starCols = els.starCols.value.split(',').map(s=>s.trim()).filter(Boolean);
+    analysisStars = analyze(drawData, starCols, rule.starMin, rule.starMax, rec);
+    renderTopPills(els.hotStarPills, analysisStars.sorted, 12);
+    renderTable(els.starTable, analysisStars.sorted, 12);
+  }
+
+  els.status.innerHTML = `<small class="ok">Analysis complete.</small>`;
+});
+
+els.generateBtn.addEventListener('click', () => {
+  if (!analysisMain) {
+    els.status.innerHTML = `<small class="warn">Analyze draws first.</small>`;
+    return;
+  }
+  const rule = RULES[els.game.value];
+  const strategy = els.strategy.value;
+
+  const k = parseInt(els.k.value, 10);
+  const m = parseInt(els.m.value, 10);
+  const lineBudget = parseInt(els.lines.value, 10);
+  const candLimit = Math.max(1000, parseInt(els.candLimit.value, 10) || 20000);
+  const doShuffle = els.shuffle.value === "yes";
+
+  if (rule.hotpicks) {
+    if (!(k >= 1 && k <= 5)) {
+      els.status.innerHTML = `<small class="warn">HotPicks: k must be 1–5.</small>`;
+      return;
+    }
+  } else {
+    if (k !== rule.mainK) {
+      els.status.innerHTML = `<small class="warn">This game uses k=${rule.mainK} main numbers per line.</small>`;
+      return;
+    }
+  }
+
+  const poolMain = analysisMain.sorted.slice(0, m).map(([n]) => n).sort((a,b)=>a-b);
+  if (poolMain.length < k) {
+    els.status.innerHTML = `<small class="warn">Pool size m must be ≥ k.</small>`;
+    return;
+  }
+  if (strategy === "reduced4" && poolMain.length > 20) {
+    els.status.innerHTML = `<small class="warn">For on-phone speed, use pool size m ≤ 20 for Reduced wheel.</small>`;
+    return;
+  }
+
+  let mainLines = [];
+  let extraInfo = "";
+
+  if (strategy === "full") {
+    const totalComb = choose(poolMain.length, k);
+    if (totalComb > 40000) {
+      els.status.innerHTML = `<small class="warn">Full wheel is too large (C(m,k)=${totalComb}). Use Reduced or Random.</small>`;
+      return;
+    }
+    mainLines = combinationsAll(poolMain, k);
+    if (doShuffle) shuffleInPlace(mainLines);
+    mainLines = mainLines.slice(0, lineBudget);
+    extraInfo = `Full wheel sliced to budget.`;
+  } else if (strategy === "random") {
+    for (let i=0; i<lineBudget; i++) {
+      mainLines.push(sampleUnique(poolMain, k).sort((a,b)=>a-b));
+    }
+    extraInfo = `Random from hot pool.`;
+  } else {
+    const res = reducedWheelGreedy(poolMain, k, lineBudget, candLimit);
+    if (res.note) {
+      els.status.innerHTML = `<small class="warn">${res.note}</small>`;
+      return;
+    }
+    mainLines = res.lines;
+    extraInfo = `4-set coverage: ${res.stats.covered}/${res.stats.universeSize} (${res.stats.coveragePct.toFixed(1)}%).`;
+  }
+
+  if (doShuffle) shuffleInPlace(mainLines);
+
+  let formatted = "";
+  if (els.game.value === "euromillions") {
+    if (!analysisStars) {
+      els.status.innerHTML = `<small class="warn">Analyze draw data with stars first.</small>`;
+      return;
+    }
+    const starPoolSize = Math.min(6, analysisStars.sorted.length);
+    const poolStars = analysisStars.sorted.slice(0, starPoolSize).map(([n]) => n).sort((a,b)=>a-b);
+
+    formatted = mainLines.map(line => {
+      const mainStr = line.slice().sort((a,b)=>a-b).join(" ");
+      const stars = sampleUnique(poolStars, rule.starK).sort((a,b)=>a-b);
+      return `${mainStr}  |  ⭐ ${stars.join(" ")}`;
+    }).join("\n");
+
+    els.count.textContent = `Generated ${mainLines.length} lines. Main pool m=${poolMain.length}. Stars pool=${poolStars.length}. ${extraInfo}`;
+  } else {
+    formatted = mainLines.map(line => line.slice().sort((a,b)=>a-b).join(" ")).join("\n");
+    els.count.textContent = `Generated ${mainLines.length} lines. Main pool m=${poolMain.length}. ${extraInfo}`;
+  }
+
+  els.out.value = formatted;
+  els.status.innerHTML = `<small class="ok">Done.</small>`;
+});
+</script>
+</body>
+</html>
